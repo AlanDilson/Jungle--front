@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Jungle Front</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root { --bg:#0f140c; --panel:rgba(18,24,14,.92); --edge:#3d4f2a; --txt:#e8f0d8; --acc:#f5b92e; --blue:#3b82f6; --red:#ef4444; }
+* { box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none; -webkit-user-select:none; }
+html,body { margin:0; height:100%; background:var(--bg); color:var(--txt); font:14px/1.35 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; overflow:hidden; touch-action:none; overscroll-behavior:none; }
+button { font:inherit; color:inherit; cursor:pointer; }
+.btn { background:linear-gradient(#2c3a1f,#1d2714); border:1px solid var(--edge); border-radius:12px; padding:10px 14px; color:var(--txt); font-weight:600; }
+.btn.primary { background:linear-gradient(#ffcd4d,#e3a213); color:#231a02; border-color:#a77406; }
+.btn:disabled { opacity:.45; }
+.hide { display:none !important; }
+/* ---------- lobby ---------- */
+#lobby { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:24px 18px calc(24px + env(safe-area-inset-bottom)); background:radial-gradient(ellipse at 50% 20%, #2a3d1c 0%, #0f140c 70%); overflow:auto; }
+#lobby h1 { margin:0; font-size:40px; letter-spacing:3px; font-weight:900; color:#ffd25a; text-shadow:0 3px 0 #5b3d00, 0 0 24px #f5b92e55; font-style:italic; }
+#lobby .sub { opacity:.75; margin-top:-8px; }
+.card { width:min(100%,420px); background:var(--panel); border:1px solid var(--edge); border-radius:16px; padding:14px; }
+.slot { display:flex; align-items:center; gap:10px; padding:10px; border-radius:10px; background:rgba(255,255,255,.04); margin:6px 0; }
+.slot .dot { width:14px; height:14px; border-radius:50%; }
+.slot .nm { flex:1; font-weight:600; } .slot .st { font-size:12px; opacity:.8; }
+.row { display:flex; gap:8px; } .row > * { flex:1; }
+#roomCode { font-family:ui-monospace,monospace; font-weight:700; letter-spacing:2px; color:var(--acc); }
+.howto { font-size:13px; opacity:.85; line-height:1.5; }
+/* ---------- game ---------- */
+#game { position:fixed; inset:0; }
+#cv { position:absolute; inset:0; width:100%; height:100%; touch-action:none; }
+#top { position:absolute; top:calc(6px + env(safe-area-inset-top)); left:136px; right:6px; display:flex; gap:6px; align-items:center; justify-content:flex-end; pointer-events:none; }
+#top > * { pointer-events:auto; }
+.pill { background:var(--panel); border:1px solid var(--edge); border-radius:999px; padding:5px 10px; font-weight:700; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.pill.low { color:#ff8a8a; border-color:#7f1d1d; }
+#menuBtn { width:36px; height:32px; padding:0; border-radius:10px; }
+#mini { position:absolute; top:calc(6px + env(safe-area-inset-top)); left:6px; width:124px; height:124px; border:2px solid var(--edge); border-radius:10px; background:#000; touch-action:none; }
+#bottom { position:absolute; left:0; right:0; bottom:0; padding:6px 6px calc(6px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:6px; pointer-events:none; }
+#bottom > * { pointer-events:auto; }
+#info { align-self:center; background:var(--panel); border:1px solid var(--edge); border-radius:10px; padding:4px 10px; font-size:13px; }
+#bar { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; background:var(--panel); border:1px solid var(--edge); border-radius:14px; padding:6px; }
+#bar::-webkit-scrollbar { display:none; }
+.tile { flex:0 0 auto; width:68px; min-height:72px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; border-radius:10px; border:1px solid #33422a; background:linear-gradient(#26331b,#182210); padding:4px 2px; position:relative; font-size:11px; }
+.tile canvas { width:40px; height:40px; }
+.tile .cost { color:var(--acc); font-weight:700; }
+.tile.dis { opacity:.4; }
+.tile.on { border-color:var(--acc); box-shadow:0 0 0 2px #f5b92e55 inset; }
+.tile .q { position:absolute; top:3px; right:5px; background:var(--acc); color:#231a02; border-radius:8px; padding:0 5px; font-weight:800; }
+.tile .prog { position:absolute; left:4px; right:4px; bottom:3px; height:3px; background:#0008; border-radius:2px; overflow:hidden; } .tile .prog i { display:block; height:100%; background:var(--acc); }
+.tile.wide { width:auto; padding:4px 12px; font-size:13px; font-weight:600; }
+#toast { position:absolute; top:calc(140px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); background:#000c; border-radius:10px; padding:6px 12px; font-weight:600; transition:opacity .3s; pointer-events:none; white-space:nowrap; }
+#overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:#000a; z-index:5; }
+#overlay .card { text-align:center; }
+#overlay h2 { margin:4px 0 8px; font-size:32px; font-weight:900; }
+#menuBox { position:absolute; top:calc(48px + env(safe-area-inset-top)); right:6px; width:220px; z-index:4; display:flex; flex-direction:column; gap:6px; }
+#selBox { position:absolute; border:1.5px solid #fff; background:rgba(255,255,255,.12); pointer-events:none; }
+</style></head>
+<body>
+<!-- ================= LOBBY ================= -->
+<div id="lobby">
+  <h1>JUNGLE FRONT</h1>
+  <div class="sub">Online 1 vs 1 real-time strategy</div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center"><span>Room <span id="roomCode">…</span></span><span id="conn" style="font-size:12px;opacity:.7">connecting…</span></div>
+    <div id="slots"></div>
+    <div class="row" style="margin-top:8px"><button class="btn" id="inviteBtn">📨 Invite friend</button><button class="btn primary" id="readyBtn">Ready</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn" id="botEasy">🤖 vs Computer</button><button class="btn" id="botHard">🤖 vs Computer (hard)</button></div>
+  </div>
+  <div class="card howto">
+    <b>How to play</b><br>
+    Destroy the enemy <b>HQ</b> to win. Build Power Plants for energy, Oil Pumps on black oil fields for money,
+    Barracks for soldiers and a Factory for jeeps and tanks.<br>
+    <b>Tap</b> a unit to select · <b>double-tap</b> selects all of that type · <b>long-press & drag</b> to box-select ·
+    <b>tap the ground</b> to move · <b>tap an enemy</b> to attack · <b>drag</b> to scroll · <b>pinch</b> to zoom.
+  </div>
+</div>
+<!-- ================= GAME ================= -->
+<div id="game" class="hide">
+  <canvas id="cv"></canvas>
+  <canvas id="mini" width="124" height="124"></canvas>
+  <div id="top"><span class="pill" id="money">$0</span><span class="pill" id="power">⚡ 0/0</span><span class="pill" id="vs"></span><button class="btn" id="menuBtn">☰</button></div>
+  <div id="menuBox" class="card hide">
+    <button class="btn" id="armyBtn2">Select whole army</button>
+    <button class="btn" id="sndBtn">🔊 Sound on</button>
+    <button class="btn" id="surrBtn">🏳 Surrender</button>
+    <button class="btn" id="closeMenu">Close</button>
+  </div>
+  <div id="selBox" class="hide"></div>
+  <div id="toast" style="opacity:0"></div>
+  <div id="bottom"><div id="info" class="hide"></div><div id="bar"></div></div>
+  <div id="overlay" class="hide"><div class="card"><h2 id="ovTitle"></h2><div id="ovText" style="margin-bottom:12px"></div><button class="btn primary" id="ovBtn">Back to lobby</button></div></div>
+</div>
+<script src="/shared/defs.js"></script>
+<script src="render.js"></script>
+<script src="client.js"></script>
+</body></html>
