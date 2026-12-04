@@ -47,6 +47,53 @@ Only one server instance should run (rooms live in memory).
 
 Optional: `/setmenubutton` in @BotFather to put a "Play" button in the bot chat.
 
+## Voice chat (walkie-talkie)
+When your friend is in the room, a round **📻 HOLD** button appears (bottom-right in the game, and in the lobby).
+**Press and hold to talk, release to stop** – like a walkie-talkie. Both phones play a radio click and your friend
+sees "📻 <name> is talking…". On a computer, hold the **V** key. **☰ → Mute friend** silences them.
+The first press asks for microphone permission (allow it); after that, talking starts instantly.
+Audio goes directly between the two phones (WebRTC), so it costs your server almost nothing.
+
+Voice works on most networks with the built-in free STUN servers. Some mobile networks block direct
+connections; if the button stays on "connecting…", add a TURN relay (e.g. Metered's free TURN plan) on Render:
+
+| Variable | Example |
+|---|---|
+| `TURN_URL` | `turn:a.relay.metered.ca:443,turns:a.relay.metered.ca:443?transport=tcp` |
+| `TURN_USER` / `TURN_PASS` | the username / credential your TURN provider gives you |
+
+## Find opponent & Top players
+- **⚔️ Find opponent** puts you in a queue; the server pairs waiting players (closest rating first),
+  creates a private room on a random map and starts the match automatically.
+- Every online match between two real players (30 s or longer) is **rated** (Elo, start ★1000).
+  Games vs the computer are not rated. **🏆 Top players** shows the leaderboard and your rank.
+- **Keep the leaderboard across restarts:** Render's free plan wipes local files on every restart/deploy.
+  Create a free Redis database at upstash.com → open it → **REST API** section → copy the two values into
+  Render → Environment: `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. Without them, ratings
+  are stored in `data/players.json` (fine on your own server or a paid Render disk).
+
+## Graphics performance
+Buildings are pre-rendered once and only their moving parts are drawn each frame. The game also
+watches its own frame rate and lowers the rendering resolution a little on slow phones automatically.
+
+## Building upgrades
+Tap one of your finished buildings → **⬆ Upgrade** (Level 1 → 2 → 3). The building keeps working while it upgrades.
+| Building | Lv 2 / Lv 3 cost | Each level gives |
+|---|---|---|
+| HQ | $600 / $1200 | more income & power, +30% HP, bigger build area |
+| Power Plant | $250 / $450 | +60% power |
+| Oil Pump | $400 / $700 | +60% income |
+| Barracks, Factory | $350–600 / $600–1000 | train 35% faster, +30% HP |
+| Airfield | $700 / $1200 | build aircraft 35% faster, +30% HP |
+| Turret | $350 / $600 | +25% damage, +0.5 range, +30% HP |
+Upgraded buildings get armour plating and gold rank chevrons. Selling refunds half of everything spent.
+Costs and bonuses live in `shared/defs.js` (`UPGRADE` and `DEFS.stats`).
+
+## Maps
+Pick a map in the lobby (either player can choose; both press Ready again after a change):
+Jungle Valley · River Crossing · Desert Canyon · Frozen Pass · Archipelago · Random.
+All maps are mirrored so both sides start equal. Map layouts live in `server/map.js`.
+
 ## Controls
 - **Tap** a unit to select it · **double-tap** a unit to select every unit of that type on screen
 - **Long-press, then drag** to box-select · **👥 Army** selects everything
@@ -63,10 +110,19 @@ Optional: `/setmenubutton` in @BotFather to put a "Play" button in the bot chat.
 | Barracks | 400 | Riflemen, Rocketeers (needs Power Plant) |
 | Oil Pump | 500 | +8 $/s, only on black oil fields |
 | Factory | 700 | Jeeps, Tanks (needs Barracks) |
+| Airfield | 900 | Helicopters, Bombers (needs Factory) |
 | Turret | 450 | Defence (needs Barracks) |
 
 If used ⚡ exceeds produced ⚡, construction, training and turrets run at half speed.
 Riflemen beat infantry, Rocketeers beat vehicles, Jeeps hunt infantry, Tanks are all-rounders.
+
+### Air units (Airfield)
+| Unit | Cost | Role |
+|---|---|---|
+| Attack Helicopter | $800 | Fast, flies over jungle and water, fires rocket pods at everything |
+| Bomber | $1200 | Flies bombing runs over the target, heavy bombs with area damage (best vs buildings), then circles back. Can't hit aircraft |
+
+Anti-air: Rocketeers (strongest), Jeeps, Helicopters, Turrets and Riflemen (weak) can shoot aircraft. **Tanks can't.**
 Jungle blocks vehicles and slows infantry. Balance values live in `shared/defs.js`.
 
 ## Files

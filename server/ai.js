@@ -2,7 +2,7 @@
 'use strict';
 const D = require('../shared/defs');
 const N = D.MAP;
-const PLAN0 = ['power', 'barracks', 'pump', 'factory', 'pump', 'turret', 'power', 'pump', 'turret', 'pump'];
+const PLAN0 = ['power', 'barracks', 'pump', 'factory', 'pump', 'turret', 'power', 'airfield', 'pump', 'turret', 'power', 'pump'];
 
 class Bot {
   constructor(game, pi, level = 1) { this.g = game; this.pi = pi; this.level = level; this.wave = 6; this.next = 0; this.attacking = new Set(); this.plan = PLAN0.slice(); this.lastAttack = 0; }
@@ -25,27 +25,41 @@ class Bot {
         else if (want === 'pump') this.plan.splice(this.plan.indexOf('pump'), 1);
       }
     }
+    // ---- upgrade: economy first, then defence ----
+    let upCost = 0;
+    if (!want && us.length >= 6) {
+      const order = ['pump', 'hq', 'factory', 'power', 'barracks', 'turret'];
+      const cand = bs.filter(b => b.progress >= 1 && b.up < 0 && b.lvl < D.UPGRADE.max && (b.type !== 'power' || P.used + 4 > P.prod)).sort((a, b) => a.lvl - b.lvl || order.indexOf(a.type) - order.indexOf(b.type))[0];
+      if (cand && !bs.some(b => b.up >= 0)) { upCost = D.UPGRADE.cost[cand.type][cand.lvl - 1]; if (P.money >= upCost) { g.command(this.pi, { k: 'upgrade', bid: cand.id }); upCost = 0; } }
+    }
     // ---- train ----
     const army = us.length;
-    for (const b of bs) {
-      if (b.progress < 1 || !b.d.trains || b.queue.length >= 2 || army >= D.UNIT_CAP - 2) continue;
-      const reserve = want && army >= 4 ? D.BUILDINGS[want].cost : 0;   // save up for the next building
-      const pick = b.type === 'barracks' ? (Math.random() < 0.62 ? 'rifle' : 'rocket') : (Math.random() < 0.6 ? 'tank' : 'jeep');
-      if (P.money >= D.UNITS[pick].cost + reserve) g.command(this.pi, { k: 'train', bid: b.id, unit: pick });
+    const airIdle = bs.some(b => b.type === 'airfield' && b.progress >= 1 && b.queue.length === 0) && us.filter(u => u.d.cls === 3).length < 6;
+    for (const b of bs.slice().sort((p, q) => (q.type === 'airfield') - (p.type === 'airfield'))) {   // aircraft first
+      if (b.progress < 1 || !b.d.trains || b.queue.length >= (b.type === 'airfield' ? 1 : 2) || army >= D.UNIT_CAP - 2) continue;
+      const reserve = b.type === 'airfield' ? 0 : (want && army >= 4 ? D.BUILDINGS[want].cost : upCost * 0.8) + (airIdle && army >= 8 ? D.UNITS[['heli', 'bomber', 'heli'][(this.airN || 0) % 3]].cost * 0.9 : 0);   // save for buildings, upgrades and the next aircraft
+      const enemyAir = [...g.units.values()].some(e => e.owner !== this.pi && e.d.cls === 3);
+      if (b.type === 'airfield' && us.filter(u => u.d.cls === 3).length >= 6) continue;          // keep the air force modest
+      const pick = b.type === 'barracks' ? (Math.random() < (enemyAir ? 0.35 : 0.62) ? 'rifle' : 'rocket') : b.type === 'airfield' ? ['heli', 'bomber', 'heli'][(this.airN || 0) % 3] : (Math.random() < (enemyAir ? 0.4 : 0.6) ? 'tank' : 'jeep');
+      if (P.money >= D.UNITS[pick].cost + reserve) { g.command(this.pi, { k: 'train', bid: b.id, unit: pick }); if (b.type === 'airfield') this.airN = (this.airN || 0) + 1; }
     }
     // ---- defend ----
     const hc = g.bcenter(hq);
     let threat = null;
-    for (const u of g.units.values()) if (u.owner !== this.pi && Math.hypot(u.x - hc.x, u.y - hc.y) < 11) { threat = u; break; }
-    const idle = us.filter(u => !this.attacking.has(u.id) && !u.order && !u.target);
-    if (threat) { const def = us.filter(u => !this.attacking.has(u.id)).map(u => u.id); if (def.length) g.command(this.pi, { k: 'move', ids: def, x: threat.x, y: threat.y, atk: true }); return; }
+    for (const u of g.units.values()) if (u.owner !== this.pi && u.d.cls !== 3 && Math.hypot(u.x - hc.x, u.y - hc.y) < 11) { threat = u; break; }   // aircraft are left to turrets & rocketeers
+    const idle = us.filter(u => u.type !== 'bomber' && !this.attacking.has(u.id) && !u.order && !u.target);
+    if (threat) { const def = us.filter(u => !this.attacking.has(u.id) && u.type !== 'bomber').map(u => u.id); if (def.length) g.command(this.pi, { k: 'move', ids: def, x: threat.x, y: threat.y, atk: true }); return; }
+    // ---- bombers: strike the enemy HQ whenever they are free ----
+    const ehq = [...g.buildings.values()].find(b => b.owner !== this.pi && b.type === 'hq');
+    const freeBombers = us.filter(u => u.type === 'bomber' && !u.order).map(u => u.id);
+    if (ehq && freeBombers.length >= 2) g.command(this.pi, { k: 'attack', ids: freeBombers, target: ehq.id });
     // ---- attack in waves ----
     for (const id of this.attacking) if (!g.units.has(id)) this.attacking.delete(id);
     if (idle.length >= this.wave) {
       const enemyHq = [...g.buildings.values()].find(b => b.owner !== this.pi && b.type === 'hq');
       const tgt = enemyHq ? g.bcenter(enemyHq) : g.map.bases[1 - this.pi];
       g.command(this.pi, { k: 'move', ids: idle.map(u => u.id), x: tgt.x, y: tgt.y, atk: true });
-      idle.forEach(u => this.attacking.add(u.id)); this.wave = Math.min(12, this.wave + 1); this.lastAttack = g.tick;
+      idle.forEach(u => this.attacking.add(u.id)); this.wave = Math.min(13, this.wave + 1); this.lastAttack = g.tick;
     }
     // keep attackers moving toward the enemy once they finished a fight
     if (g.tick % 50 === 0) {

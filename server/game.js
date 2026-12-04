@@ -5,11 +5,11 @@ const { generate } = require('./map');
 const { GRASS, JUNGLE, WATER, ROCK, SAND } = D.T;
 const UT = Object.keys(D.UNITS), BT = Object.keys(D.BUILDINGS);
 const N = D.MAP, DT = D.TICK / 1000;
-const FX = { bullet: 0, rocket: 1, shell: 2, boom: 3, bigboom: 4 };
+const FX = { bullet: 0, rocket: 1, shell: 2, boom: 3, bigboom: 4, upgrade: 5, bomb: 6 };
 
 class Game {
-  constructor(seed, names) {
-    this.map = generate(seed);
+  constructor(seed, names, mapId = 'valley') {
+    this.map = generate(mapId, seed);
     this.tick = 0; this.nextId = 1; this.over = null;
     this.units = new Map(); this.buildings = new Map();
     this.players = [0, 1].map(i => ({ i, name: names[i], money: D.START_MONEY, prod: 0, used: 0, income: 0, low: false, vis: new Uint8Array(N * N), seen: new Set(), fx: [], msgs: [], surrendered: false }));
@@ -30,11 +30,11 @@ class Game {
 
   // ---------- entities ----------
   addUnit(owner, type, x, y) {
-    const d = D.UNITS[type], u = { id: this.nextId++, owner, type, d, x, y, hp: d.hp, ang: owner ? Math.PI * 0.75 : -Math.PI * 0.25, tang: 0, cd: 0, order: null, path: null, target: null, guard: { x, y }, stuckT: 0, lastX: x, lastY: y, repaths: 0, flash: 0 };
+    const d = D.UNITS[type], u = { id: this.nextId++, owner, type, d, x, y, hp: d.hp, pass: 0, ang: owner ? Math.PI * 0.75 : -Math.PI * 0.25, tang: 0, cd: 0, order: null, path: null, target: null, guard: { x, y }, stuckT: 0, lastX: x, lastY: y, repaths: 0, flash: 0 };
     u.tang = u.ang; this.units.set(u.id, u); return u;
   }
   addBuilding(owner, type, tx, ty, done) {
-    const d = D.BUILDINGS[type], b = { id: this.nextId++, owner, type, d, tx, ty, size: d.size, hp: done ? d.hp : Math.max(1, d.hp * 0.1), progress: done ? 1 : 0, queue: [], qp: 0, cd: 0, tang: 0 };
+    const d = D.BUILDINGS[type], b = { id: this.nextId++, owner, type, d, tx, ty, size: d.size, hp: done ? d.hp : Math.max(1, d.hp * 0.1), progress: done ? 1 : 0, queue: [], qp: 0, cd: 0, tang: 0, lvl: 1, up: -1, spent: d.cost };
     for (let y = ty; y < ty + d.size; y++) for (let x = tx; x < tx + d.size; x++) this.occ[y * N + x] = b.id;
     this.buildings.set(b.id, b);
     // push units out of the footprint
@@ -62,6 +62,7 @@ class Game {
 
   // ---------- pathfinding (A*, 8 directions, no corner cutting) ----------
   findPath(u, gx, gy, reach) {
+    if (u.d.cls === 3) { const d = Math.hypot(gx - u.x, gy - u.y); if (d <= reach) return []; const k = (d - Math.max(0, reach)) / d; return [{ x: u.x + (gx - u.x) * k, y: u.y + (gy - u.y) * k }]; }   // aircraft fly straight
     const cls = u.d.cls, sx = Math.floor(u.x), sy = Math.floor(u.y);
     const goal = (x, y) => Math.hypot(x + 0.5 - gx, y + 0.5 - gy) <= reach;
     if (goal(sx, sy)) return [];
@@ -103,7 +104,7 @@ class Game {
         ids.forEach((u, k) => { const o = slots[k]; u.order = { k: 'move', x: Math.max(0.5, Math.min(N - 0.5, x + o.x)), y: Math.max(0.5, Math.min(N - 0.5, y + o.y)), atk: !!c.atk }; u.path = null; u.target = null; u.repaths = 0; });
         break;
       }
-      case 'attack': { const t = this.entity(c.target); if (!t || t.owner === pi) return; ids.forEach(u => { u.order = { k: 'attack', id: t.id }; u.path = null; u.target = t.id; u.repaths = 0; }); break; }
+      case 'attack': { const t = this.entity(c.target); if (!t || t.owner === pi) return; const can = ids.filter(u => this.canHit(u.d, t)); if (!can.length) return P.msgs.push(t.d.cls === 3 ? 'Those units can\'t hit aircraft' : 'Can\'t attack that'); can.forEach(u => { u.order = { k: 'attack', id: t.id }; u.path = null; u.target = t.id; u.repaths = 0; }); break; }
       case 'stop': ids.forEach(u => { u.order = null; u.path = null; u.target = null; u.guard = { x: u.x, y: u.y }; }); break;
       case 'build': {
         const err = this.canPlace(pi, c.type, c.tx | 0, c.ty | 0); if (err) return P.msgs.push(err);
@@ -116,7 +117,13 @@ class Game {
         P.money -= d.cost; b.queue.push(c.unit); break;
       }
       case 'cancel': { const b = this.buildings.get(c.bid); if (!b || b.owner !== pi || !b.queue.length) return; const t = b.queue.pop(); P.money += D.UNITS[t].cost; if (!b.queue.length) b.qp = 0; break; }
-      case 'sell': { const b = this.buildings.get(c.bid); if (!b || b.owner !== pi || b.type === 'hq') return; P.money += Math.floor(b.d.cost * 0.5 * b.progress * b.hp / b.d.hp); this.removeBuilding(b); this.fx(FX.boom, b.tx + b.size / 2, b.ty + b.size / 2); this.updateEconomy(); break; }
+      case 'upgrade': {
+        const b = this.buildings.get(c.bid); if (!b || b.owner !== pi || b.progress < 1) return;
+        if (b.up >= 0) return P.msgs.push('Already upgrading'); if (b.lvl >= D.UPGRADE.max) return P.msgs.push('Maximum level');
+        const cost = D.UPGRADE.cost[b.type][b.lvl - 1]; if (P.money < cost) return P.msgs.push('Not enough money');
+        P.money -= cost; b.spent += cost; b.up = 0; break;
+      }
+      case 'sell': { const b = this.buildings.get(c.bid); if (!b || b.owner !== pi || b.type === 'hq') return; P.money += Math.floor(b.spent * 0.5 * b.progress * b.hp / D.stats(b.type, b.lvl).hp); this.removeBuilding(b); this.fx(FX.boom, b.tx + b.size / 2, b.ty + b.size / 2); this.updateEconomy(); break; }
       case 'surrender': P.surrendered = true; break;
     }
   }
@@ -134,7 +141,7 @@ class Game {
     }
     if (d.onOil && !this.map.oil.some(o => o.x === tx && o.y === ty)) return 'Oil Pumps must go on an oil field';
     const cx = tx + d.size / 2, cy = ty + d.size / 2;
-    if (!mineB.some(b => b.progress >= 1 && Math.hypot(b.tx + b.size / 2 - cx, b.ty + b.size / 2 - cy) <= D.BUILD_RADIUS + (b.type === 'hq' ? 1 : 0))) return 'Too far from your base';
+    if (!mineB.some(b => b.progress >= 1 && Math.hypot(b.tx + b.size / 2 - cx, b.ty + b.size / 2 - cy) <= D.BUILD_RADIUS + (b.type === 'hq' ? 1 + D.stats('hq', b.lvl).radius : 0))) return 'Too far from your base';
     return null;
   }
 
@@ -155,8 +162,9 @@ class Game {
     for (const p of this.players) { p.prod = 0; p.used = 0; p.income = 0; }
     for (const b of this.buildings.values()) {
       const p = this.players[b.owner];
-      if (b.d.power > 0) { if (b.progress >= 1) p.prod += b.d.power; } else if (b.d.power < 0) p.used -= b.d.power;
-      if (b.d.income && b.progress >= 1) p.income += b.d.income;
+      const st = D.stats(b.type, b.lvl);
+      if (st.power > 0) { if (b.progress >= 1) p.prod += st.power; } else if (st.power < 0) p.used -= st.power;
+      if (st.income && b.progress >= 1) p.income += st.income;
     }
     for (const p of this.players) p.low = p.used > p.prod;
   }
@@ -168,69 +176,96 @@ class Game {
         if (b.progress >= 1) { this.updateEconomy(); P.msgs.push(b.d.name + ' ready'); }
         continue;
       }
+      const st = D.stats(b.type, b.lvl);
+      if (b.up >= 0) {                                            // upgrading (the building keeps working meanwhile)
+        b.up += DT / D.UPGRADE.time[b.lvl - 1] * speed;
+        if (b.up >= 1) { const frac = b.hp / st.hp; b.lvl++; b.up = -1; b.hp = frac * D.stats(b.type, b.lvl).hp; this.updateEconomy(); P.msgs.push(`${b.d.name} upgraded to level ${b.lvl}`); this.fx(5, b.tx + b.size / 2, b.ty + b.size / 2); }
+      }
       if (b.queue.length) {
         const ud = D.UNITS[b.queue[0]];
-        b.qp = Math.min(1, b.qp + DT / ud.time * speed);
+        b.qp = Math.min(1, b.qp + DT / ud.time * speed * st.speed);
         if (b.qp >= 1 && this.countUnits(b.owner) < D.UNIT_CAP) {
-          const spot = this.freeSpotNear(b.tx, b.ty, b.size, ud.cls);
+          const spot = ud.cls === 3 ? { x: b.tx + b.size / 2, y: b.ty + b.size / 2 } : this.freeSpotNear(b.tx, b.ty, b.size, ud.cls);
           if (spot) {
             const u = this.addUnit(b.owner, b.queue.shift(), spot.x, spot.y); b.qp = 0;
             const toC = Math.atan2(N / 2 - spot.y, N / 2 - spot.x);
             const rx = spot.x + Math.cos(toC) * 2, ry = spot.y + Math.sin(toC) * 2;
             if (b.rally) u.order = { k: 'move', x: b.rally.x, y: b.rally.y, atk: true };
-            else if (!this.blocked(Math.floor(rx), Math.floor(ry), ud.cls)) u.order = { k: 'move', x: rx, y: ry };
+            else if (ud.cls === 3 || !this.blocked(Math.floor(rx), Math.floor(ry), ud.cls)) u.order = { k: 'move', x: rx, y: ry };
           }
         }
       }
       if (b.d.dmg) {                                      // turret
         b.cd -= DT * (P.low ? 0.5 : 1);
         const c = this.bcenter(b); let t = this.entity(b.target);
-        if (!t || t.owner === b.owner || this.dist(c.x, c.y, t) > b.d.range) t = this.nearestEnemy(b.owner, c.x, c.y, b.d.range);
+        if (!t || t.owner === b.owner || this.dist(c.x, c.y, t) > st.range) t = this.nearestEnemy(b.owner, c.x, c.y, st.range, b.d);
         b.target = t ? t.id : null;
         if (t) { const tc = t.size ? this.bcenter(t) : t; b.tang = Math.atan2(tc.y - c.y, tc.x - c.x); if (b.cd <= 0) { b.cd = b.d.cd; this.shoot(b, c, t); } }
       }
     }
   }
   countUnits(pi) { let n = 0; for (const u of this.units.values()) if (u.owner === pi) n++; return n; }
-  nearestEnemy(pi, x, y, range) {
+  canHit(wd, t) { return (wd.mult[t.size ? 2 : t.d.cls] || 0) > 0; }
+  nearestEnemy(pi, x, y, range, wd) {
     let best = null, bd = range;
-    for (const u of this.units.values()) if (u.owner !== pi) { const d = this.dist(x, y, u); if (d <= bd) { bd = d; best = u; } }
-    if (!best) for (const b of this.buildings.values()) if (b.owner !== pi) { const d = this.dist(x, y, b); if (d <= bd) { bd = d; best = b; } }
+    for (const u of this.units.values()) if (u.owner !== pi && (!wd || this.canHit(wd, u))) { const d = this.dist(x, y, u); if (d <= bd) { bd = d; best = u; } }
+    if (!best && (!wd || wd.mult[2] > 0)) for (const b of this.buildings.values()) if (b.owner !== pi) { const d = this.dist(x, y, b); if (d <= bd) { bd = d; best = b; } }
     return best;
   }
+  splash(owner, x, y, r, dmg, wd) {                            // area damage (bombs) on ground units and buildings
+    for (const u of [...this.units.values()]) { if (u.owner === owner || u.d.cls === 3) continue; const d = Math.hypot(u.x - x, u.y - y); if (d <= r) { u.hp -= dmg * wd.mult[u.d.cls] * (1 - 0.5 * d / r); if (u.hp <= 0) this.kill(u); } }
+    for (const b of [...this.buildings.values()]) { if (b.owner === owner) continue; const d = this.dist(x, y, b); if (d <= r) { b.hp -= dmg * wd.mult[2] * (1 - 0.4 * d / r); if (b.hp <= 0) this.kill(b); } }
+  }
   shoot(src, from, t) {
-    const d = src.d, mult = d.mult[t.size ? 2 : t.d.cls];
+    const d = src.d, mult = d.mult[t.size ? 2 : t.d.cls], dmg = src.size ? D.stats(src.type, src.lvl).dmg : d.dmg;
     const tc = t.size ? this.bcenter(t) : t;
     this.fx(FX[d.shot], from.x, from.y, tc.x + (Math.random() - 0.5) * 0.3, tc.y + (Math.random() - 0.5) * 0.3);
-    t.hp -= d.dmg * mult * (0.85 + Math.random() * 0.3);
+    t.hp -= dmg * mult * (0.85 + Math.random() * 0.3);
     if (src.flash !== undefined) src.flash = 2;
     if (t.hp <= 0) this.kill(t);
   }
   kill(t) {
     if (t.size) { const c = this.bcenter(t); this.removeBuilding(t); this.fx(FX.bigboom, c.x, c.y); this.updateEconomy(); }
-    else { this.units.delete(t.id); this.fx(t.d.cls ? FX.bigboom : FX.boom, t.x, t.y); }
+    else { this.units.delete(t.id); this.fx(t.d.cls ? FX.bigboom : FX.boom, t.x, t.y); if (t.d.cls === 3) this.splash(t.owner, t.x, t.y, 0.6, 40, { mult: [1, 0.5, 0.3, 0] }); }
   }
   fx(kind, x1, y1, x2, y2) { const e = [kind, Math.round(x1 * 10), Math.round(y1 * 10), Math.round((x2 ?? x1) * 10), Math.round((y2 ?? y1) * 10)]; for (const p of this.players) p.fx.push(e); }
 
+  updateBomber(u) {
+    const o = u.order, sp = u.d.speed * DT; let tp = null, attackMode = false;
+    let t = u.target ? this.entity(u.target) : null; if (t && (t.owner === u.owner || !this.canHit(u.d, t))) t = null;
+    if (o && o.k === 'attack') { if (!t) { u.order = null; u.target = null; u.guard = { x: u.x, y: u.y }; } else { tp = t.size ? this.bcenter(t) : t; attackMode = true; } }
+    else if (o && o.k === 'move') { tp = o; if (Math.hypot(u.x - o.x, u.y - o.y) < 1 && !o.atk) { u.order = null; u.guard = { x: o.x, y: o.y }; } }
+    if (!u.order) { const a = (this.tick * 0.03 + u.id) % (Math.PI * 2); tp = { x: u.guard.x + Math.cos(a) * 2.5, y: u.guard.y + Math.sin(a) * 2.5 }; }
+    // after dropping, keep flying straight for a moment, then turn back for another pass
+    if (u.pass > 0) u.pass--; else if (tp) u.ang = turn(u.ang, Math.atan2(tp.y - u.y, tp.x - u.x), 0.09);
+    u.x = Math.max(0.3, Math.min(N - 0.3, u.x + Math.cos(u.ang) * sp)); u.y = Math.max(0.3, Math.min(N - 0.3, u.y + Math.sin(u.ang) * sp));
+    if (u.x <= 0.31 || u.y <= 0.31 || u.x >= N - 0.31 || u.y >= N - 0.31) u.pass = 0;
+    u.tang = u.ang;
+    if (u.cd > 0) return;
+    let drop = attackMode && Math.hypot(u.x - tp.x, u.y - tp.y) <= u.d.range + (t && t.size ? 0.8 : 0.2);
+    if (!drop && (!o || o.atk)) { const e = this.nearestEnemy(u.owner, u.x, u.y, 0.9, u.d); drop = !!e; }
+    if (drop) { u.cd = u.d.cd; u.pass = 14; u.flash = 2; this.fx(FX.bomb, u.x, u.y, u.x + Math.cos(u.ang) * 0.5, u.y + Math.sin(u.ang) * 0.5); this.splash(u.owner, u.x + Math.cos(u.ang) * 0.5, u.y + Math.sin(u.ang) * 0.5, u.d.splash, u.d.dmg, u.d); }
+  }
   updateUnits() {
     for (const u of this.units.values()) {
       if (!this.units.has(u.id)) continue;
       u.cd -= DT; if (u.flash > 0) u.flash--;
+      if (u.type === 'bomber') { this.updateBomber(u); continue; }
       const o = u.order;
       let t = u.target ? this.entity(u.target) : null;
-      if (t && t.owner === u.owner) t = null;
+      if (t && (t.owner === u.owner || !this.canHit(u.d, t))) t = null;
       if (!t && u.target) { u.target = null; if (o && o.k === 'attack') { u.order = null; u.guard = { x: u.x, y: u.y }; } }
       // pick targets automatically when idle or attack-moving
       if (!t && (!o || (o.k === 'move' && o.atk))) {
         const range = o ? u.d.range + 0.5 : u.d.sight * 0.8;
-        t = this.nearestEnemy(u.owner, u.x, u.y, range); if (t) u.target = t.id;
+        t = this.nearestEnemy(u.owner, u.x, u.y, range, u.d); if (t) u.target = t.id;
       }
       if (t) {
         const d = this.dist(u.x, u.y, t);
         if (!o && Math.hypot(u.x - u.guard.x, u.y - u.guard.y) > 7) { u.target = null; u.order = { k: 'move', x: u.guard.x, y: u.guard.y, back: true }; u.path = null; continue; }
         const tc = t.size ? this.bcenter(t) : t;
         if (d <= u.d.range) {
-          u.path = null; u.tang = turn(u.tang, Math.atan2(tc.y - u.y, tc.x - u.x), 0.5); if (!u.d.cls) u.ang = u.tang;
+          u.path = null; u.tang = turn(u.tang, Math.atan2(tc.y - u.y, tc.x - u.x), 0.5); if (!u.d.cls || u.d.cls === 3) u.ang = u.tang;
           if (u.cd <= 0 && Math.abs(angDiff(u.tang, Math.atan2(tc.y - u.y, tc.x - u.x))) < 0.3) { u.cd = u.d.cd; this.shoot(u, u, t); }
           continue;
         }
@@ -250,12 +285,12 @@ class Game {
     const p = u.path; if (!p || !p.length) return;
     const wp = p[0], dx = wp.x - u.x, dy = wp.y - u.y, dist = Math.hypot(dx, dy);
     const ter = this.terrain(Math.floor(u.x), Math.floor(u.y));
-    const step = u.d.speed * DT * (ter === JUNGLE ? 0.65 : 1);
+    const step = u.d.speed * DT * (ter === JUNGLE && u.d.cls !== 3 ? 0.65 : 1);
     const want = Math.atan2(dy, dx);
     if (u.d.cls === 1) { u.ang = turn(u.ang, want, 0.45); if (Math.abs(angDiff(u.ang, want)) > 0.9) return; } else u.ang = want;
     if (!u.target) u.tang = turn(u.tang, u.ang, 0.35);
     if (dist <= step) { u.x = wp.x; u.y = wp.y; p.shift(); }
-    else { const nx = u.x + dx / dist * step, ny = u.y + dy / dist * step; if (!this.blocked(Math.floor(nx), Math.floor(ny), u.d.cls)) { u.x = nx; u.y = ny; } else u.path = null; }
+    else { const nx = u.x + dx / dist * step, ny = u.y + dy / dist * step; if (u.d.cls === 3 || !this.blocked(Math.floor(nx), Math.floor(ny), u.d.cls)) { u.x = nx; u.y = ny; } else u.path = null; }
     // stuck detection
     if (this.tick % 15 === 0) {
       if (Math.hypot(u.x - u.lastX, u.y - u.lastY) < 0.1 && u.order) { u.path = null; if (++u.repaths > 4 && u.order.k === 'move') { u.order = null; u.guard = { x: u.x, y: u.y }; } }
@@ -271,7 +306,7 @@ class Game {
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const list = cells.get(cx + dx + (cy + dy) * N); if (!list) continue;
         for (const v of list) {
-          if (v.id <= u.id) continue;
+          if (v.id <= u.id || (u.d.cls === 3) !== (v.d.cls === 3) || u.type === 'bomber' || v.type === 'bomber') continue;
           const ddx = v.x - u.x, ddy = v.y - u.y, d = Math.hypot(ddx, ddy) || 0.01, min = (u.d.r + v.d.r) * 0.9;
           if (d >= min) continue;
           const push = (min - d) / 2, px = ddx / d * push, py = ddy / d * push;
@@ -281,7 +316,7 @@ class Game {
       }
     }
   }
-  nudge(u, dx, dy) { const nx = u.x + dx, ny = u.y + dy; if (!this.blocked(Math.floor(nx), Math.floor(ny), u.d.cls) && nx > 0.3 && ny > 0.3 && nx < N - 0.3 && ny < N - 0.3) { u.x = nx; u.y = ny; } }
+  nudge(u, dx, dy) { const nx = u.x + dx, ny = u.y + dy; if ((u.d.cls === 3 || !this.blocked(Math.floor(nx), Math.floor(ny), u.d.cls)) && nx > 0.3 && ny > 0.3 && nx < N - 0.3 && ny < N - 0.3) { u.x = nx; u.y = ny; } }
   updateVision() {
     for (const p of this.players) p.vis.fill(0);
     const mark = (p, x, y, r) => { const r2 = r * r; for (let yy = Math.max(0, Math.floor(y - r)); yy <= Math.min(N - 1, Math.ceil(y + r)); yy++) for (let xx = Math.max(0, Math.floor(x - r)); xx <= Math.min(N - 1, Math.ceil(x + r)); xx++) { const dx = xx + 0.5 - x, dy = yy + 0.5 - y; if (dx * dx + dy * dy <= r2) p.vis[yy * N + xx] = 1; } };
@@ -302,7 +337,7 @@ class Game {
     }
     for (const e of this.buildings.values()) {
       if (e.owner !== pi && !P.seen.has(e.id)) continue;
-      b.push([e.id, e.owner, BT.indexOf(e.type), e.tx, e.ty, Math.ceil(e.hp), Math.round(e.progress * 100), e.owner === pi ? e.queue.map(q => UT.indexOf(q)) : [], Math.round(e.qp * 100), Math.round(e.tang * 100)]);
+      b.push([e.id, e.owner, BT.indexOf(e.type), e.tx, e.ty, Math.ceil(e.hp), Math.round(e.progress * 100), e.owner === pi ? e.queue.map(q => UT.indexOf(q)) : [], Math.round(e.qp * 100), Math.round(e.tang * 100), e.lvl, e.up >= 0 ? Math.round(e.up * 100) : -1]);
     }
     const fx = P.fx.filter(f => this.visible(P, f[1] / 10, f[2] / 10) || this.visible(P, f[3] / 10, f[4] / 10));
     const s = { t: 's', k: this.tick, m: [Math.floor(P.money), P.prod, P.used, P.income], u, b, fx };
